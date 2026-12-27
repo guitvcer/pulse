@@ -41,12 +41,42 @@ struct StatusImageRendererTests {
         #expect(image(1, 1, .stacked).size.width < inline)
     }
 
+    private func bitmap(_ image: NSImage) throws -> NSBitmapImageRep {
+        try #require(
+            image.cgImage(forProposedRect: nil, context: nil, hints: nil).map(NSBitmapImageRep.init(cgImage:)))
+    }
+
+    /// Empty space, in points, to the left and to the right of everything drawn.
+    private func sideMargins(_ image: NSImage) throws -> (left: Double, right: Double) {
+        let rep = try bitmap(image)
+        let inked = (0..<rep.pixelsWide).filter { x in
+            (0..<rep.pixelsHigh).contains { (rep.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.2 }
+        }
+        let first = try #require(inked.first)
+        let last = try #require(inked.last)
+        let scale = Double(rep.pixelsWide) / image.size.width
+        return (Double(first) / scale, Double(rep.pixelsWide - 1 - last) / scale)
+    }
+
+    @Test("Space on the left and right of the label is the same", arguments: DisplayMode.allCases)
+    func evenSideMargins(mode: DisplayMode) throws {
+        for (download, upload) in [(0.0, 0.0), (5_500_000, 2_000), (48_000_000, 900_000), (888_000_000, 888_000_000)] {
+            let margins = try sideMargins(image(download, upload, mode))
+            #expect(
+                abs(margins.left - margins.right) <= 1,
+                "\(mode) at \(download)/\(upload): left \(margins.left), right \(margins.right)")
+        }
+    }
+
     /// Row (from the top) where the arrow in the first symbol column is widest:
     /// an up arrow has its head near the top, a down arrow near the bottom.
     private func widestArrowRow(_ image: NSImage) throws -> (row: Int, height: Int) {
-        let rep = try #require(
-            image.cgImage(forProposedRect: nil, context: nil, hints: nil).map(NSBitmapImageRep.init(cgImage:)))
-        let columns = 0..<Int(Double(rep.pixelsWide) * 0.12)
+        let rep = try bitmap(image)
+        let first = try #require(
+            (0..<rep.pixelsWide).first { x in
+                (0..<rep.pixelsHigh).contains { (rep.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.5 }
+            })
+        let columns = first..<(first + Int(Double(rep.pixelsWide) * 0.12))
         var best = (row: 0, ink: 0)
         for y in 0..<rep.pixelsHigh {
             let ink = columns.filter { (rep.colorAt(x: $0, y: y)?.alphaComponent ?? 0) > 0.5 }.count

@@ -21,7 +21,6 @@ public final class StatusImageRenderer {
 
     private enum Metrics {
         static let height: CGFloat = 22
-        static let symbolWidthRatio: CGFloat = 1.0
         static let idleSymbolAlpha: CGFloat = 0.35
         static let idleValueAlpha: CGFloat = 0.6
     }
@@ -39,26 +38,33 @@ public final class StatusImageRenderer {
 
     public func image(for label: StatusLabel) -> NSImage {
         let style = Self.style(for: label.mode)
-        let valueWidth = valueWidth(for: label.mode, font: style.font)
-        let symbolWidth = style.symbolPointSize * Metrics.symbolWidthRatio
-        let partWidth = symbolWidth + style.symbolGap + valueWidth
+        let symbols = label.parts.map { symbol(for: $0.symbol, pointSize: style.symbolPointSize) }
+        // The arrow column is as wide as the arrows really are, so nothing spills past the edge.
+        let symbolWidth = ceil(symbols.compactMap { $0?.size.width }.max() ?? style.symbolPointSize)
 
-        let width: CGFloat
-        if style.stacksParts {
-            width = partWidth
-        } else {
-            let count = CGFloat(label.parts.count)
-            width = partWidth * count + style.partGap * (count - 1)
+        // Room is kept for the widest value, so the item never changes size and its
+        // neighbours stay put; whatever is shown sits in the middle of that room.
+        let reservedPart = symbolWidth + style.symbolGap + valueWidth(for: label.mode, font: style.font)
+        let partWidths = label.parts.map {
+            symbolWidth + style.symbolGap + Self.textWidth($0.value, font: style.font)
+        }
+        let gaps = style.partGap * CGFloat(max(partWidths.count - 1, 0))
+        let width = style.stacksParts ? reservedPart : reservedPart * CGFloat(partWidths.count) + gaps
+        let contentWidth = style.stacksParts ? partWidths.max() ?? 0 : partWidths.reduce(0, +) + gaps
+        let size = NSSize(width: ceil(width), height: Metrics.height)
+        // Whole pixels on a Retina display keep the glyph edges crisp.
+        let inset = max(0, (size.width - contentWidth).rounded() / 2)
+        var origins: [CGFloat] = []
+        var x = inset
+        for partWidth in partWidths {
+            origins.append(style.stacksParts ? inset : x)
+            x += partWidth + style.partGap
         }
 
-        let symbols = label.parts.map { symbol(for: $0.symbol, pointSize: style.symbolPointSize) }
-        let size = NSSize(width: ceil(width), height: Metrics.height)
         let vector = NSImage(size: size, flipped: true) { _ in
             let baselines = Self.baselines(lineCount: style.stacksParts ? label.parts.count : 1, font: style.font)
             for (index, part) in label.parts.enumerated() {
-                let origin = NSPoint(
-                    x: style.stacksParts ? 0 : CGFloat(index) * (partWidth + style.partGap),
-                    y: baselines[style.stacksParts ? index : 0])
+                let origin = NSPoint(x: origins[index], y: baselines[style.stacksParts ? index : 0])
                 Self.draw(part, symbol: symbols[index], at: origin, style: style, symbolWidth: symbolWidth)
             }
             return true
@@ -108,12 +114,13 @@ public final class StatusImageRenderer {
     /// Widest value in any unit, so the label keeps one width as numbers change.
     private func valueWidth(for mode: DisplayMode, font: NSFont) -> CGFloat {
         if let cached = valueWidths[mode] { return cached }
-        let width =
-            StatusLabel.widestValues
-            .map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }
-            .max() ?? 0
+        let width = StatusLabel.widestValues.map { Self.textWidth($0, font: font) }.max() ?? 0
         valueWidths[mode] = width
         return width
+    }
+
+    private static func textWidth(_ text: String, font: NSFont) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 
     /// Baselines (in flipped coordinates) that center the lines vertically.
@@ -155,7 +162,7 @@ public final class StatusImageRenderer {
                 respectFlipped: true, hints: nil)
         }
 
-        // Value sits right next to its arrow; the reserved width keeps the item steady.
+        // Value sits right next to its arrow.
         let attributes: [NSAttributedString.Key: Any] = [
             .font: style.font,
             .foregroundColor: NSColor.black.withAlphaComponent(valueAlpha),
